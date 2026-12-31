@@ -1,0 +1,21 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "version": 2,
+  "builds": [
+    {
+      "src": "api/index.ts",
+      "use": "@vercel/node",
+      "config": {
+        "includeFiles": [
+          "node_modules/pdfkit/js/standard-fonts/**",
+          "node_modules/pdfkit/js/data/**"
+        ]
+      }
+    }
+  ],
+  "routes": [{ "src": "/(.*)", "dest": "api/index.ts" }],
+  "crons": [
+    { "path": "/api/internal/tasks/reminder-kunjungan", "schedule": "0 23 * * *" },
+    { "path": "/api/internal/tasks/eskalasi-tertunda", "schedule": "0 23 * * *" }
+  ]
+}
