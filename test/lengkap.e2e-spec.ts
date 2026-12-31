@@ -131,8 +131,65 @@ describe('Nuids — aplikasi lengkap (e2e fitur SD-01/02/04/05/07/08/09/10)', ()
     expect(anonim.body.tokenDemo).toBeUndefined();
   });
 
-  it('kader tambah anak + wali baru, wali setuju consent, kader lengkapi profil → aktif', async () => {
+  it('kader buat akun wali terpisah, tautkan anak ke wali, wali aktif & setuju consent → profil lengkap → aktif', async () => {
     const nik = '3273019999990001';
+    // 1) Akun wali dibuat lebih dulu lewat menu Akun Wali (tanpa anak).
+    const buatWali = await api()
+      .post('/api/kader/wali')
+      .set('Authorization', `Bearer ${kaderToken}`)
+      .send({
+        nama: 'Wali Uji',
+        username: 'wali.uji',
+        email: 'wali.uji@nuids.test',
+        kontak: '081299990000',
+      })
+      .expect(201);
+    const idWali = buatWali.body.id as string;
+    expect(idWali).toBeTruthy();
+    expect(buatWali.body.statusAkun).toBe('menunggu_aktivasi');
+    expect(buatWali.body.undangan.status).toBe('menunggu');
+    const tautanWali = buatWali.body.undangan.tautanDemo as string;
+    expect(typeof tautanWali).toBe('string');
+
+    // Email/username ganda ditolak
+    await api()
+      .post('/api/kader/wali')
+      .set('Authorization', `Bearer ${kaderToken}`)
+      .send({ nama: 'Ganda', username: 'wali.uji', email: 'ganda@nuids.test', kontak: '081299990001' })
+      .expect(409);
+
+    const daftarAkun = await api()
+      .get('/api/kader/wali')
+      .set('Authorization', `Bearer ${kaderToken}`)
+      .expect(200);
+    const akunBaru = daftarAkun.body.data.find((w: { id: string }) => w.id === idWali);
+    expect(akunBaru).toBeTruthy();
+    expect(akunBaru.jumlahAnak).toBe(0);
+
+    // 2) Tambah anak menautkan akun wali yang sudah ada (bukan membuat akun baru).
+    await api()
+      .post('/api/anak')
+      .set('Authorization', `Bearer ${kaderToken}`)
+      .send({
+        nama: 'Tanpa Wali',
+        nik: '3273019999990009',
+        tanggalLahir: addDays(todayString(), -420),
+        jenisKelamin: 'L',
+      })
+      .expect(400);
+    // Wali Posyandu lain tidak boleh ditautkan lintas Posyandu.
+    await api()
+      .post('/api/anak')
+      .set('Authorization', `Bearer ${kaderMawarToken}`)
+      .send({
+        nama: 'Lintas Posyandu',
+        nik: '3273019999990010',
+        tanggalLahir: addDays(todayString(), -420),
+        jenisKelamin: 'L',
+        wali: { idWali },
+      })
+      .expect(400);
+
     const tambah = await api()
       .post('/api/anak')
       .set('Authorization', `Bearer ${kaderToken}`)
@@ -142,21 +199,14 @@ describe('Nuids — aplikasi lengkap (e2e fitur SD-01/02/04/05/07/08/09/10)', ()
         tanggalLahir: addDays(todayString(), -420),
         jenisKelamin: 'P',
         namaIbu: 'Ibu Uji',
-        wali: {
-          mode: 'baru',
-          nama: 'Wali Uji',
-          username: 'wali.uji',
-          email: 'wali.uji@nuids.test',
-          kontak: '081299990000',
-        },
+        wali: { idWali },
       })
       .expect(201);
     const idAnak = tambah.body.anak.id as string;
     expect(tambah.body.anak.status).toBe('menunggu_consent');
-    expect(tambah.body.wali.dibuatBaru).toBe(true);
+    expect(tambah.body.wali.id).toBe(idWali);
+    expect(tambah.body.wali.dibuatBaru).toBe(false);
     expect(tambah.body.wali.statusAktivasi).toBe('menunggu_aktivasi');
-    expect(tambah.body.wali.undangan.status).toBe('menunggu');
-    expect(typeof tambah.body.wali.undangan.tautanDemo).toBe('string');
     expect(tambah.body.consent.status).toBe('menunggu');
 
     // NIK duplikat ditolak
@@ -168,7 +218,7 @@ describe('Nuids — aplikasi lengkap (e2e fitur SD-01/02/04/05/07/08/09/10)', ()
         nik,
         tanggalLahir: addDays(todayString(), -200),
         jenisKelamin: 'L',
-        wali: { email: 'wali.uji@nuids.test' },
+        wali: { idWali },
       })
       .expect(409);
 
@@ -180,7 +230,7 @@ describe('Nuids — aplikasi lengkap (e2e fitur SD-01/02/04/05/07/08/09/10)', ()
     expect(String(sebelumAktivasi.body.message)).toMatch(/aktivasi/i);
 
     // Aktivasi wali lewat tautan undangan → setel kata sandi → langsung dapat token
-    const tokenUndangan = new URL(tambah.body.wali.undangan.tautanDemo as string).searchParams.get('token') ?? '';
+    const tokenUndangan = new URL(tautanWali).searchParams.get('token') ?? '';
     expect(tokenUndangan.length).toBeGreaterThan(10);
     const infoAkt = await api().get(`/api/pendaftaran/aktivasi/${tokenUndangan}`).expect(200);
     expect(infoAkt.body.namaAnak).toBe('Uji Coba Anak');
@@ -289,6 +339,33 @@ describe('Nuids — aplikasi lengkap (e2e fitur SD-01/02/04/05/07/08/09/10)', ()
       .set('Authorization', `Bearer ${kaderToken}`)
       .expect(201);
     await api().get(`/api/anak/${idAnak}`).set('Authorization', `Bearer ${kaderToken}`).expect(404);
+  });
+
+  it('akun wali dapat dibuat dan diaktivasi tanpa data anak', async () => {
+    const buat = await api()
+      .post('/api/kader/wali')
+      .set('Authorization', `Bearer ${kaderToken}`)
+      .send({
+        nama: 'Wali Lepas',
+        username: 'wali.lepas',
+        email: 'wali.lepas@nuids.test',
+        kontak: '081299990002',
+      })
+      .expect(201);
+    const token = new URL(buat.body.undangan.tautanDemo as string).searchParams.get('token') ?? '';
+    const info = await api().get(`/api/pendaftaran/aktivasi/${token}`).expect(200);
+    expect(info.body.namaAnak).toBeNull();
+    expect(info.body.idAnak).toBeNull();
+    const aktivasi = await api()
+      .post('/api/pendaftaran/aktivasi')
+      .send({ token, kataSandi: 'walijaga123' })
+      .expect(200);
+    expect(aktivasi.body.idAnak).toBeNull();
+    const daftar = await api()
+      .get('/api/anak')
+      .set('Authorization', `Bearer ${aktivasi.body.accessToken as string}`)
+      .expect(200);
+    expect(daftar.body.data).toHaveLength(0);
   });
 
   it('consent per lingkup: wajib/opsional, rincian, efek ke rekomendasi & pengingat', async () => {

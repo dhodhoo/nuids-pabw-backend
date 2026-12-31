@@ -116,16 +116,6 @@ export class PanelPosyanduController {
     return this.pendaftaran.putusanTautanKonsulen(user, idKonsulen, dto);
   }
 
-  @Post('anak/:idAnak/undangan/kirim-ulang')
-  @HttpCode(200)
-  kirimUlangUndangan(@CurrentUser() user: AuthUser, @Param('idAnak', ParseUUIDPipe) idAnak: string) {
-    return this.pendaftaran.kirimUlangUndanganWali(user, idAnak);
-  }
-
-  @Delete('anak/:idAnak/undangan')
-  batalkanUndangan(@CurrentUser() user: AuthUser, @Param('idAnak', ParseUUIDPipe) idAnak: string) {
-    return this.pendaftaran.batalkanUndanganWali(user, idAnak);
-  }
 }
 
 // Panel Konsulen: status verifikasi SIP + ajukan tautan Posyandu.

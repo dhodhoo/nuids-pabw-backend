@@ -52,7 +52,7 @@ export class ChildrenController {
     const kunjungan = bolehLihatKunjungan ? await this.children.riwayatKunjungan(anak.id) : [];
     const waliAkun = await this.children.infoWali(anak.idWali);
     const undangan =
-      user.peran === 'orang_tua' ? null : await this.children.undanganWaliTerkini(anak.id);
+      user.peran === 'orang_tua' ? null : await this.children.undanganWaliTerkini(anak.idWali);
     await this.audit.log({
       idPengguna: user.id,
       aksi: 'lihat_data_anak',

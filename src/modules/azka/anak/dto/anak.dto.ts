@@ -1,6 +1,9 @@
 import { Type } from 'class-transformer';
 import {
+  IsDefined,
   IsEmail,
+  IsNotEmpty,
+  IsObject,
   Matches,
   IsIn,
   IsNumber,
@@ -14,33 +17,29 @@ import {
   ValidateNested,
 } from 'class-validator';
 
+// Tambah anak hanya menautkan akun wali yang sudah dibuat lewat menu Akun wali.
 export class WaliInputDto {
-  // 'baru' membuat akun wali + email aktivasi; 'ada' menautkan akun wali yang sudah aktif.
-  @IsOptional()
-  @IsIn(['baru', 'ada'], { message: 'Mode wali harus baru atau ada.' })
-  mode?: 'baru' | 'ada';
+  @IsNotEmpty({ message: 'Akun wali wajib dipilih.' })
+  @IsUUID('4', { message: 'ID wali tidak valid. Pilih akun wali yang sudah terdaftar.' })
+  idWali: string;
+}
 
-  @IsOptional()
-  @IsUUID('4', { message: 'ID wali tidak valid.' })
-  idWali?: string;
-
-  @IsOptional()
+export class TambahWaliDto {
   @IsString()
+  @MinLength(2, { message: 'Nama wali minimal 2 karakter.' })
   @MaxLength(120)
-  nama?: string;
+  nama: string;
 
-  @IsOptional()
   @Matches(/^[a-zA-Z0-9._-]{3,30}$/, {
     message: 'Nama pengguna wali 3–30 karakter (huruf, angka, titik, garis bawah, tanda hubung).',
   })
-  username?: string;
+  username: string;
 
   @IsEmail({}, { message: 'Format email wali tidak valid.' })
   email: string;
 
-  @IsOptional()
   @Matches(/^[+0-9][0-9\s-]{7,19}$/, { message: 'Nomor HP wali tidak valid.' })
-  kontak?: string;
+  kontak: string;
 }
 
 export class TambahAnakDto {
@@ -65,6 +64,8 @@ export class TambahAnakDto {
   @MaxLength(120)
   namaIbu?: string;
 
+  @IsDefined({ message: 'Akun wali wajib dipilih.' })
+  @IsObject({ message: 'Akun wali wajib dipilih.' })
   @ValidateNested()
   @Type(() => WaliInputDto)
   wali: WaliInputDto;

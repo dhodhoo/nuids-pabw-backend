@@ -372,9 +372,10 @@ export async function seedDemo(db: DatabaseService, opsi?: { hariIni?: string; k
        VALUES ($1, $2, $3, $4, $5, 'orang_tua')`,
       [anak.wali.id, anak.wali.nama, anak.wali.email, anak.wali.username, hash],
     );
-    await db.query(`INSERT INTO orang_tua (id_pengguna, kontak) VALUES ($1, $2)`, [
+    await db.query(`INSERT INTO orang_tua (id_pengguna, kontak, id_posyandu) VALUES ($1, $2, $3)`, [
       anak.wali.id,
       anak.wali.kontak,
+      anak.posyandu,
     ]);
   }
 

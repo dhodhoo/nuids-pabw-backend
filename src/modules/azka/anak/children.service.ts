@@ -15,7 +15,7 @@ import { STATUS_INDEKS_LABEL } from '../../../core/common/status';
 import { KALIMAT_ALERT, LANGKAH_ALERT } from '../../ridho/zscore/zscore.calculator';
 import type { AlertLevel, JenisKelamin } from '../../ridho/zscore/zscore.types';
 import type { AuthUser } from '../../../core/auth/auth.types';
-import type { TambahAnakDto, UbahAnakDto } from './dto/anak.dto';
+import type { TambahAnakDto, TambahWaliDto, UbahAnakDto } from './dto/anak.dto';
 import { KATALOG_CONSENT, SEMUA_KODE_CONSENT } from './consent-katalog';
 import type { LingkupConsent } from './consent-katalog';
 
@@ -235,7 +235,8 @@ export class ChildrenService {
     private readonly email: EmailService,
   ) {}
 
-  async undanganWaliTerkini(idAnak: string) {
+  async undanganWaliTerkini(idWali: string | null) {
+    if (!idWali) return null;
     const hasil = await this.db.query<{
       id_undangan: string;
       email: string;
@@ -252,10 +253,10 @@ export class ChildrenService {
               p.status_akun
          FROM undangan_wali u
          JOIN pengguna p ON p.id_pengguna = u.id_wali
-        WHERE u.id_anak = $1
+        WHERE u.id_wali = $1
         ORDER BY u.dibuat_pada DESC
         LIMIT 1`,
-      [idAnak],
+      [idWali],
     );
     const r = hasil.rows[0];
     if (!r) return null;
@@ -468,7 +469,7 @@ export class ChildrenService {
     });
   }
 
-  /** UC-02: Kader menambah anak + undangan aktivasi wali + permintaan consent. */
+  /** UC-02: Kader menambah anak dan menautkan akun wali yang sudah terdaftar di Posyandu. */
   async buatAnak(user: AuthUser, dto: TambahAnakDto) {
     if (user.statusKader !== 'aktif' || !user.idPosyandu) {
       throw new BadRequestException('Akun Kader belum terverifikasi di Posyandu.');
@@ -481,68 +482,34 @@ export class ChildrenService {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(dto.tanggalLahir) || dto.tanggalLahir > hariIni) {
       throw new BadRequestException('Tanggal lahir tidak valid atau melewati hari ini.');
     }
-    const emailWali = dto.wali.email.trim().toLowerCase();
-    const mode = dto.wali.mode ?? (dto.wali.idWali ? 'ada' : 'baru');
     const cekNik = await this.db.query(`SELECT 1 FROM anak WHERE nik = $1`, [nik]);
     if (cekNik.rows.length > 0) {
       throw new ConflictException('NIK anak sudah terdaftar.');
     }
 
+    const wali = await this.db.query<{
+      id_pengguna: string;
+      nama: string;
+      email: string;
+      username: string | null;
+      status_akun: string;
+    }>(
+      `SELECT p.id_pengguna, p.nama, p.email, p.username, p.status_akun
+         FROM pengguna p
+         JOIN orang_tua ot ON ot.id_pengguna = p.id_pengguna
+        WHERE p.id_pengguna = $1 AND p.peran = 'orang_tua'
+          AND ot.id_posyandu = $2
+        LIMIT 1`,
+      [dto.wali.idWali, user.idPosyandu],
+    );
+    const w = wali.rows[0];
+    if (!w) {
+      throw new BadRequestException(
+        'Akun wali tidak ditemukan di Posyandu Anda. Buat akun wali terlebih dahulu melalui menu Akun wali.',
+      );
+    }
+
     const hasil = await this.db.transaction(async (client) => {
-      let idWali: string | null = null;
-      let namaWali = dto.wali.nama?.trim() ?? '';
-      let waliBaru = false;
-      let usernameWali: string | null = null;
-      let statusAktivasi: 'aktif' | 'menunggu_aktivasi' = 'aktif';
-      let tokenUndangan: string | null = null;
-      let kontakWali: string | null = null;
-
-      if (mode === 'ada') {
-        const ada = await client.query<{ id_pengguna: string; nama: string; email: string }>(
-          `SELECT p.id_pengguna, p.nama, p.email
-             FROM pengguna p JOIN orang_tua ot ON ot.id_pengguna = p.id_pengguna
-            WHERE p.peran = 'orang_tua' AND p.status_akun = 'aktif'
-              AND (($1::uuid IS NOT NULL AND p.id_pengguna = $1) OR lower(p.email) = lower($2))
-            LIMIT 1`,
-          [dto.wali.idWali ?? null, emailWali],
-        );
-        const w = ada.rows[0];
-        if (!w) {
-          throw new BadRequestException(
-            'Akun wali yang sudah aktif tidak ditemukan. Pilih "Buat akun wali baru" untuk mengundang wali.',
-          );
-        }
-        idWali = w.id_pengguna;
-        namaWali = w.nama;
-      } else {
-        if (!namaWali) throw new BadRequestException('Nama wali wajib diisi.');
-        const username = (dto.wali.username ?? '').trim().toLowerCase();
-        if (!username) throw new BadRequestException('Nama pengguna wali wajib diisi.');
-        kontakWali = dto.wali.kontak?.trim() || null;
-        if (!kontakWali) throw new BadRequestException('Nomor HP wali wajib diisi.');
-        const duplikat = await client.query<{ id_pengguna: string }>(
-          `SELECT id_pengguna FROM pengguna
-            WHERE lower(email) = lower($1) OR lower(username) = lower($2)
-            LIMIT 1`,
-          [emailWali, username],
-        );
-        if (duplikat.rows.length > 0) {
-          throw new ConflictException('Email atau nama pengguna wali sudah terdaftar.');
-        }
-        const pengguna = await client.query<{ id_pengguna: string }>(
-          `INSERT INTO pengguna (nama, email, username, kata_sandi_hash, peran, aktif, status_akun, kontak)
-           VALUES ($1, $2, $3, NULL, 'orang_tua', false, 'menunggu_aktivasi', $4)
-           RETURNING id_pengguna`,
-          [namaWali, emailWali, username, kontakWali],
-        );
-        idWali = pengguna.rows[0].id_pengguna;
-        waliBaru = true;
-        usernameWali = username;
-        statusAktivasi = 'menunggu_aktivasi';
-        await client.query(`INSERT INTO orang_tua (id_pengguna, kontak) VALUES ($1, $2)`, [idWali, kontakWali]);
-        tokenUndangan = buatTokenAcak();
-      }
-
       const anak = await client.query<{ id_anak: string }>(
         `INSERT INTO anak (nik, nama, jenis_kelamin, tanggal_lahir, nama_ibu, id_posyandu, id_wali, status)
          VALUES ($1, $2, $3, $4, $5, $6, $7, 'menunggu_consent')
@@ -554,91 +521,282 @@ export class ChildrenService {
           dto.tanggalLahir,
           dto.namaIbu?.trim() || null,
           user.idPosyandu,
-          idWali,
+          w.id_pengguna,
         ],
       );
       const idAnak = anak.rows[0].id_anak;
       await client.query(
         `INSERT INTO consent (id_anak, id_wali, jenis, status, keterangan)
          VALUES ($1, $2, 'pemrosesan_data', 'menunggu', 'Permintaan consent saat pendaftaran anak')`,
-        [idAnak, idWali],
+        [idAnak, w.id_pengguna],
       );
-      if (tokenUndangan && idWali) {
-        await client.query(
-          `INSERT INTO undangan_wali
-             (id_anak, id_wali, id_posyandu, nama, email, username, kontak, token_hash, kedaluwarsa, dibuat_oleh)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now() + ($9 || ' hours')::interval, $10)`,
-          [
-            idAnak,
-            idWali,
-            user.idPosyandu,
-            namaWali,
-            emailWali,
-            usernameWali,
-            kontakWali,
-            hashToken(tokenUndangan),
-            72,
-            user.id,
-          ],
-        );
-      }
-
       await this.audit.logInTransaction(client, {
         idPengguna: user.id,
         aksi: 'tambah_anak',
         objek: 'anak',
         idObjek: idAnak,
-        detail: { nama: dto.nama.trim(), nik, idWali, waliBaru, statusAktivasi },
+        detail: { nama: dto.nama.trim(), nik, idWali: w.id_pengguna },
       });
-
-      return { idAnak, idWali: idWali as string, namaWali, waliBaru, usernameWali, statusAktivasi, tokenUndangan };
+      return { idAnak, idWali: w.id_pengguna, namaWali: w.nama, email: w.email, username: w.username, statusAktivasi: w.status_akun };
     });
 
-    if (hasil.tokenUndangan) {
-      const tautan = `${frontendUrl()}/aktivasi?token=${hasil.tokenUndangan}`;
-      await this.email.kirim({
-        to: emailWali,
-        subject: `Nuids — Undangan aktivasi wali untuk ${dto.nama.trim()}`,
-        text: `Halo ${hasil.namaWali}, Kader ${user.nama} mendaftarkan ${dto.nama.trim()} di ${user.namaPosyandu ?? 'Posyandu'}. Atur kata sandi Anda (username ${hasil.usernameWali ?? ''}) melalui: ${tautan}. Setelah itu Anda diminta menyetujui pengolahan data anak. Tautan berlaku 72 jam.`,
-      });
-    } else {
-      await this.db.query(
-        `INSERT INTO notifikasi (id_pengguna, jenis, kanal, judul, isi, tautan, kunci_dedupe)
-         VALUES ($1, 'consent_request', 'dalam_aplikasi', 'Permintaan persetujuan data', $2, '/wali/consent', $3)
-         ON CONFLICT (kunci_dedupe) DO NOTHING`,
-        [
-          hasil.idWali,
-          `Kader ${user.nama} mendaftarkan ${dto.nama.trim()} dan menautkan ke akun Anda. Mohon berikan persetujuan pengolahan data.`,
-          `consent_request:${hasil.idAnak}`,
-        ],
-      );
-    }
+    // Permintaan consent dikirim ke akun wali (notifikasi reset agar tetap tampil di daftar).
+    await this.db.query(
+      `INSERT INTO notifikasi (id_pengguna, jenis, kanal, judul, isi, tautan, kunci_dedupe)
+       VALUES ($1, 'consent_request', 'dalam_aplikasi', 'Permintaan persetujuan data', $2, '/wali/consent', $3)
+       ON CONFLICT (kunci_dedupe) DO NOTHING`,
+      [
+        hasil.idWali,
+        `Kader ${user.nama} mendaftarkan ${dto.nama.trim()} dan menautkan ke akun Anda. Mohon berikan persetujuan pengolahan data.`,
+        `consent_request:${hasil.idAnak}`,
+      ],
+    );
 
     const anak = await this.wajibAnak(hasil.idAnak, user.idPosyandu, hariIni);
     const consent = await this.consentTerkini(hasil.idAnak);
-    const undangan = await this.undanganWaliTerkini(hasil.idAnak);
+    const undangan = await this.undanganWaliTerkini(hasil.idWali);
     return {
       anak,
       wali: {
         id: hasil.idWali,
         nama: hasil.namaWali,
-        email: emailWali,
-        username: hasil.usernameWali,
-        dibuatBaru: hasil.waliBaru,
-        statusAktivasi: hasil.statusAktivasi,
+        email: hasil.email,
+        username: hasil.username,
+        dibuatBaru: false,
+        statusAktivasi: w.status_akun,
         undangan: undangan
-          ? {
-              id: undangan.id,
-              status: undangan.status,
-              kedaluwarsa: undangan.kedaluwarsa,
-              tautanDemo: hasil.tokenUndangan && bolehTampilkanTautanDemo()
-                ? `${frontendUrl()}/aktivasi?token=${hasil.tokenUndangan}`
-                : undefined,
-            }
+          ? { id: undangan.id, status: undangan.status, kedaluwarsa: undangan.kedaluwarsa }
           : null,
       },
       consent,
     };
+  }
+
+  /** Daftar akun wali di Posyandu (untuk panel Kader). */
+  async daftarWali(idPosyandu: string) {
+    const hasil = await this.db.query<{
+      id_pengguna: string;
+      nama: string;
+      email: string;
+      username: string | null;
+      kontak: string | null;
+      status_akun: string;
+      dibuat_pada: string;
+      jumlah_anak: number;
+    }>(
+      `SELECT p.id_pengguna, p.nama, p.email, p.username, COALESCE(ot.kontak, p.kontak) AS kontak,
+              p.status_akun, p.dibuat_pada::text AS dibuat_pada,
+              (SELECT COUNT(*)::int FROM anak a WHERE a.id_wali = p.id_pengguna) AS jumlah_anak
+         FROM pengguna p
+         JOIN orang_tua ot ON ot.id_pengguna = p.id_pengguna
+        WHERE p.peran = 'orang_tua' AND ot.id_posyandu = $1
+        ORDER BY p.dibuat_pada DESC`,
+      [idPosyandu],
+    );
+    const wali = hasil.rows.map((r) => ({
+      id: r.id_pengguna,
+      nama: r.nama,
+      email: r.email,
+      username: r.username,
+      kontak: r.kontak,
+      statusAkun: r.status_akun,
+      dibuatPada: r.dibuat_pada,
+      jumlahAnak: r.jumlah_anak,
+      undangan: null as null | { id: string; status: string; kedaluwarsa: string },
+    }));
+    const undangan = await this.db.query<{
+      id_wali: string;
+      id_undangan: string;
+      status_akun: string;
+      dipakai: boolean;
+      dibatalkan_pada: string | null;
+      kedaluwarsa: string;
+    }>(
+      `SELECT DISTINCT ON (u.id_wali) u.id_wali, u.id_undangan, p.status_akun, u.dipakai,
+              u.dibatalkan_pada, u.kedaluwarsa::text AS kedaluwarsa
+         FROM undangan_wali u
+         JOIN pengguna p ON p.id_pengguna = u.id_wali
+         JOIN orang_tua ot ON ot.id_pengguna = u.id_wali
+        WHERE ot.id_posyandu = $1
+        ORDER BY u.id_wali, u.dibuat_pada DESC`,
+      [idPosyandu],
+    );
+    const peta = new Map(
+      undangan.rows.map((u) => {
+        const kedaluwarsa = new Date(u.kedaluwarsa).getTime() < Date.now();
+        const status = u.dipakai || u.status_akun === 'aktif'
+          ? 'aktif'
+          : u.dibatalkan_pada
+            ? 'dibatalkan'
+            : kedaluwarsa
+              ? 'kedaluwarsa'
+              : 'menunggu';
+        return [u.id_wali, { id: u.id_undangan, status, kedaluwarsa: u.kedaluwarsa }] as const;
+      }),
+    );
+    return wali.map((w) => ({ ...w, undangan: peta.get(w.id) ?? null }));
+  }
+
+  /** Buat akun wali baru di Posyandu + kirim undangan aktivasi. */
+  async buatWali(user: AuthUser, dto: TambahWaliDto) {
+    if (user.statusKader !== 'aktif' || !user.idPosyandu) {
+      throw new BadRequestException('Akun Kader belum terverifikasi di Posyandu.');
+    }
+    const nama = dto.nama.trim();
+    const email = dto.email.trim().toLowerCase();
+    const username = dto.username.trim().toLowerCase();
+    const kontak = dto.kontak.trim();
+    const duplikat = await this.db.query<{ id_pengguna: string }>(
+      `SELECT id_pengguna FROM pengguna
+        WHERE lower(email) = lower($1) OR lower(username) = lower($2)
+        LIMIT 1`,
+      [email, username],
+    );
+    if (duplikat.rows.length > 0) {
+      throw new ConflictException('Email atau nama pengguna wali sudah terdaftar.');
+    }
+    const token = buatTokenAcak();
+    const hasil = await this.db.transaction(async (client) => {
+      const pengguna = await client.query<{ id_pengguna: string }>(
+        `INSERT INTO pengguna (nama, email, username, kata_sandi_hash, peran, aktif, status_akun, kontak)
+         VALUES ($1, $2, $3, NULL, 'orang_tua', false, 'menunggu_aktivasi', $4)
+         RETURNING id_pengguna`,
+        [nama, email, username, kontak],
+      );
+      const idWali = pengguna.rows[0].id_pengguna;
+      await client.query(
+        `INSERT INTO orang_tua (id_pengguna, kontak, id_posyandu) VALUES ($1, $2, $3)`,
+        [idWali, kontak, user.idPosyandu],
+      );
+      const undangan = await client.query<{ id_undangan: string; kedaluwarsa: string }>(
+        `INSERT INTO undangan_wali
+           (id_anak, id_wali, id_posyandu, nama, email, username, kontak, token_hash, kedaluwarsa, dibuat_oleh)
+         VALUES (NULL, $1, $2, $3, $4, $5, $6, $7, now() + interval '72 hours', $8)
+         RETURNING id_undangan, kedaluwarsa::text AS kedaluwarsa`,
+        [idWali, user.idPosyandu, nama, email, username, kontak, hashToken(token), user.id],
+      );
+      await this.audit.logInTransaction(client, {
+        idPengguna: user.id,
+        aksi: 'tambah_akun_wali',
+        objek: 'pengguna',
+        idObjek: idWali,
+        detail: { nama, email, username },
+      });
+      return { idWali, idUndangan: undangan.rows[0].id_undangan, kedaluwarsa: undangan.rows[0].kedaluwarsa };
+    });
+
+    const tautan = `${frontendUrl()}/aktivasi?token=${token}`;
+    await this.email.kirim({
+      to: email,
+      subject: 'Nuids — Undangan aktivasi akun wali',
+      text: `Halo ${nama}, Kader ${user.nama} mengundang Anda membuat akun wali Nuids di ${user.namaPosyandu ?? 'Posyandu'}. Atur kata sandi Anda (username ${username}) melalui: ${tautan}. Setelah aktif, Anda dapat menyetujui pengolahan data anak saat anak ditautkan. Tautan berlaku 72 jam.`,
+    });
+    return {
+      id: hasil.idWali,
+      nama,
+      email,
+      username,
+      kontak,
+      statusAkun: 'menunggu_aktivasi',
+      undangan: {
+        id: hasil.idUndangan,
+        status: 'menunggu',
+        kedaluwarsa: hasil.kedaluwarsa,
+        tautanDemo: bolehTampilkanTautanDemo() ? tautan : undefined,
+      },
+    };
+  }
+
+  private async waliMilikPosyandu(idWali: string, idPosyandu: string) {
+    const hasil = await this.db.query<{
+      id_pengguna: string;
+      nama: string;
+      email: string;
+      username: string | null;
+      kontak: string | null;
+      status_akun: string;
+    }>(
+      `SELECT p.id_pengguna, p.nama, p.email, p.username, COALESCE(ot.kontak, p.kontak) AS kontak, p.status_akun
+         FROM pengguna p
+         JOIN orang_tua ot ON ot.id_pengguna = p.id_pengguna
+        WHERE p.id_pengguna = $1 AND p.peran = 'orang_tua' AND ot.id_posyandu = $2
+        LIMIT 1`,
+      [idWali, idPosyandu],
+    );
+    const w = hasil.rows[0];
+    if (!w) throw new NotFoundException('Akun wali tidak ditemukan di Posyandu Anda.');
+    return w;
+  }
+
+  async kirimUlangUndanganWali(user: AuthUser, idWali: string) {
+    if (user.statusKader !== 'aktif' || !user.idPosyandu) {
+      throw new BadRequestException('Akun Kader belum terverifikasi di Posyandu.');
+    }
+    const wali = await this.waliMilikPosyandu(idWali, user.idPosyandu);
+    if (wali.status_akun === 'aktif') {
+      throw new ConflictException('Akun wali sudah aktif. Tidak perlu mengirim undangan.');
+    }
+    const token = buatTokenAcak();
+    const kedaluwarsa = await this.db.transaction(async (client) => {
+      await client.query(
+        `UPDATE undangan_wali SET dibatalkan_pada = now()
+          WHERE id_wali = $1 AND dipakai = false AND dibatalkan_pada IS NULL`,
+        [idWali],
+      );
+      const baru = await client.query<{ kedaluwarsa: string }>(
+        `INSERT INTO undangan_wali
+           (id_anak, id_wali, id_posyandu, nama, email, username, kontak, token_hash, kedaluwarsa, dibuat_oleh)
+         VALUES (NULL, $1, $2, $3, $4, $5, $6, $7, now() + interval '72 hours', $8)
+         RETURNING kedaluwarsa::text AS kedaluwarsa`,
+        [
+          idWali,
+          user.idPosyandu,
+          wali.nama,
+          wali.email,
+          wali.username ?? '',
+          wali.kontak,
+          hashToken(token),
+          user.id,
+        ],
+      );
+      await this.audit.logInTransaction(client, {
+        idPengguna: user.id,
+        aksi: 'kirim_ulang_undangan_wali',
+        objek: 'pengguna',
+        idObjek: idWali,
+        detail: { email: wali.email },
+      });
+      return baru.rows[0].kedaluwarsa;
+    });
+    const tautan = `${frontendUrl()}/aktivasi?token=${token}`;
+    await this.email.kirim({
+      to: wali.email,
+      subject: 'Nuids — Undangan aktivasi akun wali',
+      text: `Halo ${wali.nama}, Kader ${user.nama} mengirim ulang undangan aktivasi akun wali Anda di ${user.namaPosyandu ?? 'Posyandu'}. Atur kata sandi Anda (username ${wali.username ?? ''}) melalui: ${tautan}. Tautan berlaku 72 jam.`,
+    });
+    return { ok: true, kedaluwarsa, tautanDemo: bolehTampilkanTautanDemo() ? tautan : undefined };
+  }
+
+  async batalkanUndanganWali(user: AuthUser, idWali: string) {
+    if (user.statusKader !== 'aktif' || !user.idPosyandu) {
+      throw new BadRequestException('Akun Kader belum terverifikasi di Posyandu.');
+    }
+    await this.waliMilikPosyandu(idWali, user.idPosyandu);
+    await this.db.transaction(async (client) => {
+      await client.query(
+        `UPDATE undangan_wali SET dibatalkan_pada = now()
+          WHERE id_wali = $1 AND dipakai = false AND dibatalkan_pada IS NULL`,
+        [idWali],
+      );
+      await this.audit.logInTransaction(client, {
+        idPengguna: user.id,
+        aksi: 'batalkan_undangan_wali',
+        objek: 'pengguna',
+        idObjek: idWali,
+        detail: {},
+      });
+    });
+    return { ok: true };
   }
 
   /** UC-02 A1: Kader memperbarui data/profil anak; melengkapi profil mengaktifkan anak. */
@@ -658,10 +816,10 @@ export class ChildrenService {
     }
     if (dto.waliId !== undefined) {
       const ada = await this.db.query(
-        `SELECT 1 FROM orang_tua WHERE id_pengguna = $1`,
-        [dto.waliId],
+        `SELECT 1 FROM orang_tua WHERE id_pengguna = $1 AND id_posyandu = $2`,
+        [dto.waliId, user.idPosyandu],
       );
-      if (ada.rows.length === 0) throw new BadRequestException('Akun wali tidak ditemukan.');
+      if (ada.rows.length === 0) throw new BadRequestException('Akun wali tidak ditemukan di Posyandu Anda.');
     }
 
     const alergiBaru = dto.alergi !== undefined ? dto.alergi.trim() || null : anak.alergi;

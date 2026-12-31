@@ -1,6 +1,7 @@
-import { Controller, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Query } from '@nestjs/common';
 import { KaderService } from './kader.service';
 import { ChildrenService } from '../../azka/anak/children.service';
+import { TambahWaliDto } from '../../azka/anak/dto/anak.dto';
 import { CurrentUser } from '../../../core/auth/decorators/current-user.decorator';
 import { Roles } from '../../../core/auth/decorators/roles.decorator';
 import type { AuthUser } from '../../../core/auth/auth.types';
@@ -35,6 +36,39 @@ export class KaderController {
   @Get('anak/:idAnak')
   detailAnak(@CurrentUser() user: AuthUser, @Param('idAnak', ParseUUIDPipe) idAnak: string) {
     return this.kader.detailAnak(user, idAnak);
+  }
+
+  // Daftar akun wali di Posyandu (dibuat terpisah dari tambah anak).
+  @Roles('kader')
+  @Get('wali')
+  async daftarWali(@CurrentUser() user: AuthUser) {
+    if (!user.idPosyandu) return { data: [] };
+    return { data: await this.children.daftarWali(user.idPosyandu) };
+  }
+
+  // Buat akun wali baru + kirim undangan aktivasi (tanpa harus membuat anak).
+  @Roles('kader')
+  @Post('wali')
+  tambahWali(@CurrentUser() user: AuthUser, @Body() dto: TambahWaliDto) {
+    return this.children.buatWali(user, dto);
+  }
+
+  @Roles('kader')
+  @Post('wali/:idWali/kirim-ulang')
+  kirimUlangUndanganWali(
+    @CurrentUser() user: AuthUser,
+    @Param('idWali', ParseUUIDPipe) idWali: string,
+  ) {
+    return this.children.kirimUlangUndanganWali(user, idWali);
+  }
+
+  @Roles('kader')
+  @Delete('wali/:idWali/undangan')
+  batalkanUndanganWali(
+    @CurrentUser() user: AuthUser,
+    @Param('idWali', ParseUUIDPipe) idWali: string,
+  ) {
+    return this.children.batalkanUndanganWali(user, idWali);
   }
 
   // UC-03 A2: proses permintaan hapus data anak (khusus Kader Posyandu).
